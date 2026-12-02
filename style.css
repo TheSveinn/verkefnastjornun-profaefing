@@ -177,7 +177,7 @@ dialog .actions { margin-top: 18px; justify-content: end; }
 @media (max-width: 670px) {
   .wrap { width: calc(100% - 28px); }
   .mast { min-height: auto; flex-wrap: wrap; gap: 8px; padding-top: 12px; }
-  .mast nav { gap: 22px; }
+  .mast nav { flex-wrap: wrap; gap: 0 16px; }
   .mast nav a { min-height: 40px; }
   .hero { margin-top: 16px; grid-template-columns: 1fr; gap: 22px; padding: 23px; }
   .hero h1 { font-size: clamp(2.15rem,8.7vw,3.25rem); }
