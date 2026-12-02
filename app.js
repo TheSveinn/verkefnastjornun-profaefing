@@ -121,9 +121,15 @@ function topicLabel(q) { return q.title || q.topic; }
 
 function modeCard(mode, tag, cover, title, description, button, color = "") {
   const started = ordered().find(s => s.mode === mode && !isDone(s));
-  const action = started ? '<div class="actions card-actions"><a class="btn" href="' + questionLink(started) + '">Halda áfram</a>' +
-    '<button class="btn secondary" data-start="' + mode + '">' + (mode === "random" ? "Ný slembiæfing" : "Ný tilraun") + "</button></div>" :
-    '<button class="btn" data-start="' + mode + '">' + button + "</button>";
+  let action;
+  if (mode === "spjold") {
+    action = '<a class="btn" href="#spjold">' + button + '</a>';
+  } else if (started) {
+    action = '<div class="actions card-actions"><a class="btn" href="' + questionLink(started) + '">Halda áfram</a>' +
+      '<button class="btn secondary" data-start="' + mode + '">' + (mode === "random" ? "Ný slembiæfing" : "Ný tilraun") + "</button></div>";
+  } else {
+    action = '<button class="btn" data-start="' + mode + '">' + button + "</button>";
+  }
   return '<article class="mode-card"><div class="cover ' + color + '"><span class="kicker">' + tag +
     "</span><strong>" + cover + '</strong><div class="gantt" aria-hidden="true"><i></i><i></i><i></i></div></div>' +
     '<div class="card-body"><h3>' + title + "</h3><p>" + description + "</p>" + action + "</div></article>";
@@ -151,6 +157,7 @@ function home() {
     modeCard("2025", "Eldra próf", "2025", "Sjúkra- og upptökupróf", "16 spurningar · 100 stig. Krossaspurningar, ritgerðir og tilvikið um MínOrku.", "Taka prófið 2025") +
     modeCard("2024", "Eldra próf", "2024", "Lokapróf", "16 spurningar · 100 stig. Krossaspurningar, ritgerðir og tilvik um vöruþróun.", "Taka prófið 2024", "blue") +
     modeCard("random", "Úr námsefninu", "Slembival", "Ritgerðaræfing", "Veldu fjölda spurninga og æfðu eitt viðfangsefni eða blöndu úr öllu námskeiðinu.", "Velja slembiæfingu", "gold") +
+    modeCard("spjold", "Orðasafn og glærur", "Hugtök", "Hugtakaspjöld", "Rifjaðu upp grunnhugtök. Snúðu spjaldi til að sjá enskt heiti, skýringu og dæmi.", "Opna hugtakaspjöld", "lilac") +
     '</div></section>' + (active.length ? '<section class="section"><h2>Í vinnslu</h2>' + listSessions(active) + "</section>" : "") +
     '<aside class="book-note"><strong>Lesefni námskeiðsins</strong>' + book + '</aside></div>';
 }
@@ -167,7 +174,8 @@ function sourcesPage() {
     '</p></div><div class="panel"><h2>Eldri próf</h2><p>Lokaprófið 2024 og sjúkraprófið 2025 fylgja röð, valkostum og stigavægi prófanna í námskeiðsmöppunni. Bakgrunnur tilvikanna fylgir báðum tilviksspurningum í hvoru prófi.</p>' +
     '<p>Þegar þú lýkur prófi sérðu tillögur að krossasvörum og atriði til að meta ritgerðarsvörin þín. Þetta eru æfingaviðmið sem útbúin voru fyrir vefinn.</p></div>' +
     '<div class="panel"><h2>Slembiæfingar</h2><p>Bankinn inniheldur ' + bank.length + ' sjálfstæðar spurningar úr námsefninu. Við hverja spurningu fylgja matsatriði og tilvísun í kennsluefni í yfirferðinni.</p><ul>' +
-    topics.map(t => "<li>" + esc(t) + "</li>").join("") + '</ul></div></div>';
+    topics.map(t => "<li>" + esc(t) + "</li>").join("") + '</ul></div>' +
+    '<div class="panel"><h2>Grunnhugtök og hugtakaspjöld</h2><p>Heiti og samheiti eru sótt í <cite>Orðasafn í verkefnastjórnun, íslenskt-enskt</cite> (16. mars 2011) og kennsluglærurnar. Skýringar og dæmi voru samin fyrir æfinguna. Heimild fylgir hverju spjaldi.</p><p><a href="#spjold">Opna hugtakayfirlit og spjöld</a></p></div></div>';
 }
 
 function editor(s, q) {
@@ -346,6 +354,8 @@ function render(focus = true) {
     nav = page; title = "Æfingasaga"; main.innerHTML = historyPage();
   } else if (page === "efni") {
     nav = page; title = "Um efnið"; main.innerHTML = sourcesPage();
+  } else if (page === "spjold") {
+    nav = ""; title = "Hugtakaspjöld"; main.innerHTML = Flashcards.render();
   } else if (page === "nidur" && s && isDone(s)) {
     route = { id };
     nav = "saga"; title = "Yfirferð · " + titleOf(s); main.innerHTML = resultPage(s);

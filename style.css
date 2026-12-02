@@ -68,12 +68,13 @@ h3 { font-size: 1.25rem; }
 .section { margin-top: 38px; }
 .section-head, .panel-head, .row, .metrics { justify-content: space-between; gap: 12px; }
 .section-head { margin-bottom: 18px; }
-.cards { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 18px; }
+.cards { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 18px; }
 .mode-card, .panel, .question, .nav-panel, .list-item { background: white; border: 1px solid var(--line); border-radius: 12px; }
 .mode-card { overflow: hidden; display: flex; flex-direction: column; }
 .cover { position: relative; isolation: isolate; overflow: hidden; min-height: 112px; padding: 17px 23px; color: #245849; background: #d9eadd; }
 .cover.blue { background: #dce8ef; color: #315662; }
 .cover.gold { background: #f2e8c8; color: #6a5526; }
+.cover.lilac { background: #e8e3f1; color: #4e4868; }
 .cover .kicker { color: inherit; font-size: .75rem; letter-spacing: .08em; }
 .cover strong { display: block; font-size: 2.5rem; line-height: 1.25; font-weight: 600; letter-spacing: -.07em; }
 .cover.gold strong { font-size: 2rem; margin-top: 5px; }
@@ -171,6 +172,27 @@ dialog::backdrop { background: #0d282780; }
 dialog h2 { margin-bottom: 10px; }
 dialog .dialog-note { margin-top: 12px; color: var(--muted); }
 dialog .actions { margin-top: 18px; justify-content: end; }
+/* Spjaldið, skýringin og hugtakaskráin deila sömu lesbreidd á stórum og litlum skjám. */
+.flash-page { max-width: 58rem; overflow-wrap: anywhere; }
+.flash-page .panel { margin-top: 20px; }
+.flash-fields { display: flex; flex-wrap: wrap; align-items: end; gap: 0 24px; }
+.flash-fields .field { flex: 1 1 15rem; min-width: 0; }
+.flash-fields select { width: 100%; }
+.flash-card { border-top: 4px solid #72668c; }
+.flash-term { margin: 20px 0; font-size: clamp(1.8rem, 4.2vw, 3rem); }
+.flash-answer { margin: 18px 0; padding: 16px 18px; border-left: 3px solid #927fa7; background: #f6f3f9; border-radius: 0 8px 8px 0; }
+.flash-actions { margin-top: 18px; }
+.flash-glossary h2, .flash-glossary > p { margin-bottom: 12px; }
+.flash-results h3 { margin-top: 16px; }
+.flash-group { padding-block: 12px; border-top: 1px solid var(--line); }
+.flash-terms { margin: 10px 0 0; }
+.flash-terms > div { padding-block: 12px; }
+.flash-terms > div + div { border-top: 1px solid var(--line); }
+.flash-terms dt { font-weight: 650; }
+.flash-terms dd { margin: 4px 0 0; }
+@media (max-width: 1050px) {
+  .cards { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
 @media (max-width: 850px) {
   .wrap { width: calc(100% - 36px); }
   .hero { gap: 28px; }
