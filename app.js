@@ -1,0 +1,416 @@
+"use strict";
+
+// Skrárnar eru lesnar með venjulegum script-tögum svo vefurinn virki líka beint af diski.
+const exams = window.EXAMS;
+const bank = window.COURSE_BANK;
+const main = document.getElementById("main");
+const dialog = document.getElementById("dialog");
+const prefix = "idn503g-attempt-v1:";
+const sessions = new Map();
+const formatDate = new Intl.DateTimeFormat("is-IS", { day: "numeric", month: "long", year: "numeric" });
+const book = "Tonnquist, B. (2024). <cite>Project Management</cite>. Stokkhólmur: Sanoma Utbildning. Nota má útgáfur frá 2016 eða yngri.";
+const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const $ = id => document.getElementById(id);
+const titleOf = s => s.mode === "random" ? "Slembiæfing" : exams[s.mode].title;
+const ordered = () => [...sessions.values()].sort((a, b) => b.started - a.started);
+const words = value => String(value || "").trim().split(/\s+/u).filter(Boolean).length;
+const isAnswered = (q, a) => q.type === "choice" ? Number.isInteger(a) && a >= 0 && a < q.options.length : typeof a === "string" && a.trim().length > 0;
+const isDone = s => Boolean(s.finished);
+let storageOK = true;
+let route = {};
+
+function reportStorage() {
+  storageOK = false;
+  $("warning").hidden = false;
+  $("warning").textContent = "Ekki tókst að vista í vafranum. Svörin eru aðgengileg meðan þessum flipa er haldið opnum.";
+}
+
+function questionMap(mode) {
+  const items = mode === "random" ? bank : exams[mode].questions;
+  return new Map(items.map(q => [q.id, q]));
+}
+
+function questions(s) {
+  const indexed = questionMap(s.mode);
+  return s.ids.map(id => indexed.get(id));
+}
+
+// Hver tilraun fær eigin geymslulykil svo nýtt próf geti ekki skrifað yfir eldri ritgerð.
+function parseSession(raw) {
+  try {
+    const s = JSON.parse(raw);
+    if (!s || (s.mode !== "random" && !Object.hasOwn(exams, s.mode)) || typeof s.id !== "string" ||
+        !Array.isArray(s.ids) || !s.ids.length || !s.answers || !s.marks || !s.ratings || !Number.isFinite(s.started)) return null;
+    const index = questionMap(s.mode);
+    return s.ids.every(id => index.has(id)) ? s : null;
+  } catch { return null; }
+}
+
+function loadSessions() {
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key?.startsWith(prefix)) continue;
+      const s = parseSession(localStorage.getItem(key));
+      if (s) sessions.set(s.id, s);
+    }
+  } catch { reportStorage(); }
+}
+
+function save(s) {
+  sessions.set(s.id, s);
+  try { localStorage.setItem(prefix + s.id, JSON.stringify(s)); }
+  catch { reportStorage(); }
+}
+
+// Sækjum nýjustu tilraun áður en stakur svarreitur er uppfærður, einnig ef tveir flipar eru opnir.
+function change(id, edit) {
+  let s = sessions.get(id);
+  try { if (storageOK) s = parseSession(localStorage.getItem(prefix + id)) || s; }
+  catch { reportStorage(); }
+  if (!s) return;
+  edit(s);
+  save(s);
+  return s;
+}
+
+function shuffle(list) {
+  const copy = [...list];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+// Í blandaðri lotu fá ólík efnisatriði að ganga fyrir áður en dregið er aftur úr sama flokki.
+function draw(count, topic) {
+  const buckets = new Map();
+  for (const q of shuffle(bank)) {
+    if (topic && q.topic !== topic) continue;
+    if (!buckets.has(q.topic)) buckets.set(q.topic, []);
+    buckets.get(q.topic).push(q.id);
+  }
+  const ids = [];
+  while (ids.length < count && buckets.size) {
+    for (const key of shuffle([...buckets.keys()])) {
+      const group = buckets.get(key);
+      ids.push(group.pop());
+      if (!group.length) buckets.delete(key);
+      if (ids.length === count) break;
+    }
+  }
+  return ids;
+}
+
+function begin(mode, count, topic) {
+  const ids = mode === "random" ? draw(count, topic) : exams[mode].questions.map(q => q.id);
+  const id = typeof crypto.randomUUID === "function" ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2);
+  const s = { id, mode, ids, topic: topic || "", started: Date.now(), finished: null, cursor: 0, answers: {}, marks: {}, ratings: {} };
+  save(s);
+  location.hash = questionLink(s, 0);
+}
+
+function questionLink(s, i = s.cursor) { return "#lota/" + s.id + "/" + (i + 1); }
+function resultLink(s) { return "#nidur/" + s.id; }
+function answered(s) { return questions(s).filter(q => isAnswered(q, s.answers[q.id])).length; }
+function badge(text, cls = "") { return '<span class="pill ' + cls + '">' + esc(text) + "</span>"; }
+function typeName(q) { return q.type === "choice" ? "Krossaspurning" : q.context ? "Tilviksgreining" : "Ritað svar"; }
+function topicLabel(q) { return q.title || q.topic; }
+
+function modeCard(mode, tag, cover, title, description, button, color = "") {
+  const started = ordered().find(s => s.mode === mode && !isDone(s));
+  const action = started ? '<div class="actions card-actions"><a class="btn" href="' + questionLink(started) + '">Halda áfram</a>' +
+    '<button class="btn secondary" data-start="' + mode + '">' + (mode === "random" ? "Ný slembiæfing" : "Ný tilraun") + "</button></div>" :
+    '<button class="btn" data-start="' + mode + '">' + button + "</button>";
+  return '<article class="mode-card"><div class="cover ' + color + '"><span class="kicker">' + tag +
+    "</span><strong>" + cover + '</strong><div class="gantt" aria-hidden="true"><i></i><i></i><i></i></div></div>' +
+    '<div class="card-body"><h3>' + title + "</h3><p>" + description + "</p>" + action + "</div></article>";
+}
+
+function listSessions(list) {
+  return '<div class="list">' + list.map(s => {
+    const finished = isDone(s);
+    const subtitle = [formatDate.format(s.started), answered(s) + " af " + s.ids.length + " svörum", finished ? "Lokið" : "Í vinnslu"];
+    if (s.topic) subtitle.push(s.topic);
+    return '<article class="list-item"><div><strong>' + esc(titleOf(s)) + "</strong><small>" + esc(subtitle.join(" · ")) +
+      '</small></div><a class="btn secondary" href="' + (finished ? resultLink(s) : questionLink(s)) + '">' +
+      (finished ? "Skoða yfirferð" : "Halda áfram") + "</a></article>";
+  }).join("") + "</div>";
+}
+
+function home() {
+  const active = ordered().filter(s => !isDone(s));
+  return '<div class="wrap"><section class="hero"><div><span class="kicker">IÐN503G · Prófþjálfun</span>' +
+    '<h1>Prófæfing í <span>verkefnastjórnun</span></h1><p>Taktu eldra próf eða æfðu þig í að rökstyðja svör við spurningum úr námskeiðinu.</p></div>' +
+    '<figure class="weight-figure"><figcaption>Vægi spurninga <small>Prófin 2024 og 2025</small></figcaption>' +
+    '<div class="weight-bar" aria-hidden="true"><i></i><i></i><i></i><i></i></div><div class="weight-legend">' +
+    '<div>Krossaspurningar<b>20%</b></div><div>Hugtakaspurningar<b>20%</b></div><div>Eigið skylduverkefni<b>20%</b></div><div>Tilviksgreining<b>40%</b></div></div></figure></section>' +
+    '<section class="section"><h2 class="section-head">Veldu æfingu</h2><div class="cards">' +
+    modeCard("2025", "Eldra próf", "2025", "Sjúkra- og upptökupróf", "16 spurningar · 100 stig. Krossaspurningar, ritgerðir og tilvikið um MínOrku.", "Taka prófið 2025") +
+    modeCard("2024", "Eldra próf", "2024", "Lokapróf", "16 spurningar · 100 stig. Krossaspurningar, ritgerðir og tilvik um vöruþróun.", "Taka prófið 2024", "blue") +
+    modeCard("random", "Úr námsefninu", "Slembival", "Ritgerðaræfing", "Veldu fjölda spurninga og æfðu eitt viðfangsefni eða blöndu úr öllu námskeiðinu.", "Velja slembiæfingu", "gold") +
+    '</div></section>' + (active.length ? '<section class="section"><h2>Í vinnslu</h2>' + listSessions(active) + "</section>" : "") +
+    '<aside class="book-note"><strong>Lesefni námskeiðsins</strong>' + book + '</aside></div>';
+}
+
+function historyPage() {
+  const all = ordered();
+  return '<div class="wrap page"><span class="kicker">Mínar æfingar</span><h1>Æfingasaga</h1><p class="intro">Hér geturðu haldið áfram að skrifa og farið yfir fyrri svör í þessum vafra.</p>' +
+    (all.length ? listSessions(all) : '<div class="panel section"><h2>Engar æfingar enn</h2><p>Veldu próf eða slembiæfingu til að byrja.</p><p><a href="#yfirlit" class="btn">Velja æfingu</a></p></div>') + "</div>";
+}
+
+function sourcesPage() {
+  const topics = [...new Set(bank.map(q => q.topic))];
+  return '<div class="wrap page"><span class="kicker">IÐN503G</span><h1>Um efnið</h1><div class="section panel"><h2>Lesefni námskeiðsins</h2><p>' + book +
+    '</p></div><div class="panel"><h2>Eldri próf</h2><p>Lokaprófið 2024 og sjúkraprófið 2025 fylgja röð, valkostum og stigavægi prófanna í námskeiðsmöppunni. Bakgrunnur tilvikanna fylgir báðum tilviksspurningum í hvoru prófi.</p>' +
+    '<p>Þegar þú lýkur prófi sérðu tillögur að krossasvörum og atriði til að meta ritgerðarsvörin þín. Þetta eru æfingaviðmið sem útbúin voru fyrir vefinn.</p></div>' +
+    '<div class="panel"><h2>Slembiæfingar</h2><p>Bankinn inniheldur ' + bank.length + ' sjálfstæðar spurningar úr námsefninu. Við hverja spurningu fylgja matsatriði og tilvísun í kennsluefni í yfirferðinni.</p><ul>' +
+    topics.map(t => "<li>" + esc(t) + "</li>").join("") + '</ul></div></div>';
+}
+
+function editor(s, q) {
+  if (q.type === "choice") {
+    return '<fieldset class="choices"><legend>Veldu eitt svar</legend>' + q.options.map((option, i) =>
+      '<label class="choice"><input type="radio" name="answer" value="' + i + '" ' + (s.answers[q.id] === i ? "checked" : "") + "><span>" + esc(option) + "</span></label>").join("") + "</fieldset>";
+  }
+  const answer = s.answers[q.id] || "";
+  return '<label class="answer-label" for="essay">Svarið þitt</label><textarea id="essay" lang="is" spellcheck="true" placeholder="Skrifaðu svarið þitt hér …">' +
+    esc(answer) + '</textarea><div class="metrics"><span id="word-count">' + words(answer) + ' orð</span><span id="save-status">' + savedLabel() + "</span></div>";
+}
+
+function savedLabel() { return storageOK ? "Vistast í þessum vafra" : "Aðeins í þessum flipa"; }
+
+function selfAssessment(s, q) {
+  const max = q.points ?? 2;
+  const stored = s.ratings[q.id];
+  const randomLabels = ["Þarf að rifja upp", "Á réttri leið", "Hef náð tökum á efninu"];
+  const opts = Array.from({ length: max + 1 }, (_, n) =>
+    '<option value="' + n + '"' + (stored === n ? " selected" : "") + ">" + (s.mode === "random" ? randomLabels[n] : n + " af " + max + " stigum") + "</option>");
+  return '<div class="field"><label for="rating">Sjálfsmat þitt</label><select id="rating"><option value="">Veldu mat</option>' + opts.join("") + "</select></div>";
+}
+
+function feedback(s, q) {
+  const answer = s.answers[q.id];
+  const has = isAnswered(q, answer);
+  const choice = q.type === "choice";
+  const given = has ? (choice ? q.options[answer] : answer) : "Ekkert svar skráð.";
+  const guide = q.guide || q.criteria || [];
+  return '<h3>Svarið þitt</h3><div class="answer-text">' + esc(given) + '</div><div class="feedback"><h3>' +
+    (choice ? "Tillaga að svari" : "Matsatriði fyrir svarið") + "</h3>" +
+    (choice ? "<p><strong>" + esc(q.options[q.correct]) + "</strong></p>" : "") +
+    '<ul>' + guide.map(item => "<li>" + esc(item) + "</li>").join("") + "</ul>" +
+    (!choice && has ? selfAssessment(s, q) : "") +
+    '<p class="source">' + esc(q.source) + "</p></div>";
+}
+
+function navPanel(s, i) {
+  const done = isDone(s);
+  return '<aside class="nav-panel"><h2>Spurningayfirlit</h2><p class="quiet" id="total-answered">' + answered(s) + " af " + s.ids.length +
+    ' svörum</p><div class="track" aria-hidden="true"><span id="progress" style="width:' + (answered(s) / s.ids.length * 100) + '%"></span></div><div class="qgrid">' +
+    questions(s).map((q, j) => {
+      const has = isAnswered(q, s.answers[q.id]);
+      const mark = Boolean(s.marks[q.id]);
+      return '<a data-number="' + j + '" aria-label="' + navLabel(j, has, mark) + '" href="' + questionLink(s, j) + '" class="' +
+        (has ? "answered " : "") + (mark ? "flagged" : "") + '" ' + (i === j ? 'aria-current="step"' : "") + ">" + (j + 1) + "</a>";
+    }).join("") + '</div>' + (done ? '<a class="btn secondary" href="' + resultLink(s) + '">Yfirlit yfir svör</a>' : '<button class="btn secondary" data-finish>Ljúka æfingu</button>') + "</aside>";
+}
+
+function navLabel(j, has, mark) {
+  return "Spurning " + (j + 1) + (has ? ", svarað" : ", ósvarað") + (mark ? ", merkt" : "");
+}
+
+function questionPage(s, i) {
+  const q = questions(s)[i];
+  const done = isDone(s);
+  const last = i === s.ids.length - 1;
+  const title = s.mode === "random" ? q.title : "Spurning " + (i + 1);
+  return '<div class="page wrap"><a class="back" href="' + (done ? resultLink(s) : "#yfirlit") + '">' + (done ? "Yfirlit yfir svör" : "Aftur á yfirlit") + '</a>' +
+    '<div class="page-head"><span class="kicker">' + (done ? "Yfirferð" : "Æfing í vinnslu") + '</span><h1>' + esc(titleOf(s)) + '</h1></div><div class="layout"><article class="question">' +
+    '<div class="stage-meta">' + badge((i + 1) + " af " + s.ids.length) + badge(typeName(q), q.context ? "gold" : "blue") + (q.points ? "<span>" + q.points + " stig</span>" : "") + "</div>" +
+    "<h2>" + esc(title) + "</h2>" +
+    (q.context ? '<details class="context" open><summary>Bakgrunnur tilviks</summary><p>' + esc(q.context) + "</p></details>" : "") +
+    '<p class="stem">' + esc(q.prompt) + "</p>" +
+    (q.image ? '<a href="' + esc(q.image) + '" target="_blank" rel="noopener" aria-label="Opna stærri prófmynd í nýjum flipa"><img class="exam-image" src="' + esc(q.image) + '" alt="' + esc(q.imageAlt) + '"></a>' : "") +
+    (done ? feedback(s, q) : editor(s, q)) +
+    (!done ? '<label class="flag"><input type="checkbox" id="mark"' + (s.marks[q.id] ? " checked" : "") + '> Merkja til yfirferðar</label>' : "") +
+    '<div class="actions bottom-controls">' + (i ? '<a class="btn secondary" href="' + questionLink(s, i - 1) + '">Fyrri spurning</a>' : "<span></span>") +
+    (last ? (done ? '<a class="btn" href="' + resultLink(s) + '">Yfirlit yfir svör</a>' : '<button class="btn" data-finish>Ljúka æfingu</button>') :
+      '<a class="btn" href="' + questionLink(s, i + 1) + '">Næsta spurning</a>') + "</div></article>" + navPanel(s, i) + "</div></div>";
+}
+
+// Ómetið ritgerðarsvar er aðgreint frá auðu svari sem gefur núll stig.
+function assessment(s, q) {
+  if (!isAnswered(q, s.answers[q.id])) return { label: "Ósvarað", points: 0 };
+  if (q.type === "choice") {
+    const right = s.answers[q.id] === q.correct;
+    return { label: right ? "Rétt svar" : "Rangt svar", points: right ? q.points : 0 };
+  }
+  const rating = s.ratings[q.id];
+  if (!Number.isInteger(rating)) return { label: "Ómetið svar", points: null };
+  const label = s.mode === "random" ? ["Þarf að rifja upp", "Á réttri leið", "Hef náð tökum á efninu"][rating] : rating + " af " + q.points + " stigum";
+  return { label, points: rating };
+}
+
+function resultPage(s) {
+  const list = questions(s);
+  const marks = list.map(q => assessment(s, q));
+  const pending = marks.filter(m => m.points === null).length;
+  const total = marks.reduce((sum, m) => sum + (m.points || 0), 0);
+  const score = s.mode === "random" ? "" : '<div><strong>' + (pending ? "Í vinnslu" : total + " / 100") + '</strong><small>Æfingastig með sjálfsmati</small></div>';
+  const marked = list.filter(q => s.marks[q.id]).length;
+  return '<div class="wrap page"><a class="back" href="#saga">Æfingasaga</a><div class="page-head"><span class="kicker">Yfirferð</span><h1>' +
+    esc(titleOf(s)) + '</h1><p class="intro">Opnaðu spurningu til að bera svarið þitt saman við matsatriðin og skrá eigið mat.</p></div>' +
+    '<div class="result-metrics"><div><strong>' + answered(s) + ' / ' + list.length + '</strong><small>Spurningum svarað</small></div><div><strong>' +
+    pending + '</strong><small>Ritgerðarsvör eftir að meta</small></div>' + (score || '<div><strong>' + marked + '</strong><small>Merkt til yfirferðar</small></div>') +
+    '</div><section class="panel"><h2>Svör og matsatriði</h2><ul class="exam-index">' +
+    list.map((q, i) => '<li><a href="' + questionLink(s, i) + '"><span>' + (i + 1) + ". " + esc(topicLabel(q)) +
+      '</span><small>' + (s.marks[q.id] ? "Merkt · " : "") + esc(marks[i].label) + "</small></a></li>").join("") +
+    '</ul></section><div class="actions section"><button class="btn" data-start="' + s.mode + '">' + (s.mode === "random" ? "Ný slembiæfing" : "Taka prófið aftur") +
+    '</button><a class="btn secondary" href="#yfirlit">Á yfirlit</a></div></div>';
+}
+
+function render(focus = true) {
+  const [page, id, number] = location.hash.slice(1).split("/");
+  const s = sessions.get(id);
+  if (dialog.open) dialog.close();
+  route = {};
+  let nav = "yfirlit";
+  let title = "Yfirlit";
+  if (page === "saga") {
+    nav = page; title = "Æfingasaga"; main.innerHTML = historyPage();
+  } else if (page === "efni") {
+    nav = page; title = "Um efnið"; main.innerHTML = sourcesPage();
+  } else if (page === "nidur" && s && isDone(s)) {
+    nav = "saga"; title = "Yfirferð · " + titleOf(s); main.innerHTML = resultPage(s);
+  } else if (page === "lota" && s) {
+    const i = Math.max(0, Math.min(s.ids.length - 1, (parseInt(number, 10) || 1) - 1));
+    if (!isDone(s) && i !== s.cursor) change(id, latest => { latest.cursor = i; });
+    route = { id, i };
+    nav = isDone(s) ? "saga" : "";
+    title = titleOf(s) + " · Spurning " + (i + 1);
+    main.innerHTML = questionPage(s, i);
+  } else {
+    main.innerHTML = home();
+  }
+  document.title = title + " · Verkefnastjórnun";
+  document.querySelectorAll("nav a").forEach(a => {
+    if (a.hash === "#" + nav) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  });
+  if (focus) {
+    main.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }
+}
+
+function modal(title, content) {
+  $("dialog-content").innerHTML = '<h2 id="dialog-heading">' + esc(title) + "</h2>" + content;
+  dialog.showModal();
+}
+
+function startDialog(mode) {
+  if (mode !== "random") {
+    modal(exams[mode].title, "<p>" + esc(exams[mode].instructions) + '</p><p class="dialog-note">Svör vistast jafnóðum. Matsatriðin birtast þegar þú lýkur prófinu.</p>' +
+      '<div class="actions"><button class="btn secondary" data-close>Hætta við</button><button class="btn" data-begin="' + mode + '">Hefja próf</button></div>');
+    return;
+  }
+  const topics = [...new Set(bank.map(q => q.topic))].sort((a, b) => a.localeCompare(b, "is"));
+  modal("Velja slembiæfingu", '<p>Dragðu ritgerðarspurningar úr bankanum. Matsatriði og heimildir fylgja í lokin.</p><div class="field">' +
+    '<label for="topic">Viðfangsefni</label><select id="topic"><option value="">Öll viðfangsefni</option>' +
+    topics.map(t => '<option value="' + esc(t) + '">' + esc(t) + "</option>").join("") +
+    '</select></div><div class="field"><label for="count">Fjöldi spurninga</label><select id="count"></select></div><div class="actions">' +
+    '<button class="btn secondary" data-close>Hætta við</button><button class="btn" data-begin="random">Hefja æfingu</button></div>');
+  refreshCounts();
+}
+
+function refreshCounts() {
+  const count = $("count");
+  const max = bank.filter(q => !$("topic").value || q.topic === $("topic").value).length;
+  const choices = [...new Set([1, 3, 5, 8].map(n => Math.min(n, max)))];
+  const selected = Math.min(Number(count.value) || 3, max);
+  count.innerHTML = choices.map(n => '<option value="' + n + '">' + n + (n === 1 ? " spurning" : " spurningar") + "</option>").join("");
+  count.value = choices.includes(selected) ? selected : choices[choices.length - 1];
+}
+
+function finishDialog() {
+  const s = sessions.get(route.id);
+  if (!s || isDone(s)) return;
+  const blanks = s.ids.length - answered(s);
+  const marked = s.ids.filter(id => s.marks[id]).length;
+  const progress = blanks ? "Ósvaraðar spurningar: " + blanks + "." : "Þú hefur svarað öllum spurningunum.";
+  modal("Ljúka æfingu?", "<p>" + progress + (marked ? " Merktar til yfirferðar: " + marked + "." : "") +
+    '</p><p class="dialog-note">Við lok æfingar vistast lokasvörin og þú færð aðgang að yfirferð og sjálfsmati.</p>' +
+    '<div class="actions"><button class="btn secondary" data-close>Halda áfram að svara</button><button class="btn" data-submit>Staðfesta lok</button></div>');
+}
+
+function syncProgress(s, q) {
+  const n = answered(s);
+  const has = isAnswered(q, s.answers[q.id]);
+  const mark = Boolean(s.marks[q.id]);
+  const tile = main.querySelector('[data-number="' + route.i + '"]');
+  tile.classList.toggle("answered", has);
+  tile.classList.toggle("flagged", mark);
+  tile.setAttribute("aria-label", navLabel(route.i, has, mark));
+  $("total-answered").textContent = n + " af " + s.ids.length + " svörum";
+  $("progress").style.width = n / s.ids.length * 100 + "%";
+  if ($("word-count")) $("word-count").textContent = words(s.answers[q.id]) + " orð";
+  if ($("save-status")) $("save-status").textContent = storageOK ? "Vistað í þessum vafra" : savedLabel();
+}
+
+function editQuestion(event) {
+  const s = sessions.get(route.id);
+  if (!s) return;
+  const q = questions(s)[route.i];
+  const field = event.target;
+  if (field.id === "rating" && isDone(s)) {
+    change(s.id, latest => {
+      if (field.value === "") delete latest.ratings[q.id];
+      else latest.ratings[q.id] = Number(field.value);
+    });
+    return;
+  }
+  if (isDone(s) || (field.id !== "essay" && field.name !== "answer" && field.id !== "mark")) return;
+  const latest = change(s.id, current => {
+    if (isDone(current)) return;
+    if (field.id === "mark") current.marks[q.id] = field.checked;
+    else current.answers[q.id] = q.type === "choice" ? Number(field.value) : field.value;
+  });
+  if (isDone(latest)) render(false);
+  else syncProgress(latest, q);
+}
+
+main.addEventListener("input", event => { if (event.target.id === "essay") editQuestion(event); });
+main.addEventListener("change", event => { if (event.target.id !== "essay") editQuestion(event); });
+document.addEventListener("click", event => {
+  const button = event.target.closest("button");
+  if (!button) return;
+  if (button.hasAttribute("data-start")) startDialog(button.dataset.start);
+  if (button.hasAttribute("data-close")) dialog.close();
+  if (button.hasAttribute("data-finish")) finishDialog();
+  if (button.hasAttribute("data-begin")) {
+    const mode = button.dataset.begin;
+    const count = Number($("count")?.value);
+    const topic = $("topic")?.value;
+    dialog.close();
+    begin(mode, count, topic);
+  }
+  if (button.hasAttribute("data-submit")) {
+    const s = change(route.id, current => { current.finished ||= Date.now(); });
+    dialog.close();
+    location.hash = resultLink(s);
+  }
+});
+dialog.addEventListener("change", event => { if (event.target.id === "topic") refreshCounts(); });
+window.addEventListener("hashchange", () => render());
+window.addEventListener("storage", event => {
+  if (!event.key?.startsWith(prefix)) return;
+  const current = parseSession(event.newValue);
+  if (!current) return;
+  const previous = sessions.get(current.id);
+  sessions.set(current.id, current);
+  if (route.id === current.id && (isDone(current) !== isDone(previous || {}) || document.activeElement?.id !== "essay")) render(false);
+  else if (!route.id && !dialog.open) render(false);
+});
+loadSessions();
+render(false);
