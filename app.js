@@ -141,9 +141,9 @@ function listSessions(list) {
 
 function home() {
   const active = ordered().filter(s => !isDone(s));
-  return '<div class="wrap"><section class="hero"><div><span class="kicker">IÐN503G · Prófþjálfun</span>' +
-    '<h1>Prófæfing í <span>verkefnastjórnun</span></h1><p>Taktu eldra próf eða æfðu þig í að rökstyðja svör við spurningum úr námskeiðinu.</p></div>' +
-    '<figure class="weight-figure"><figcaption>Vægi spurninga <small>Prófin 2024 og 2025</small></figcaption>' +
+  return '<div class="wrap overview"><section class="hero"><div>' +
+    '<h1>Prófæfing í verkefnastjórnun</h1><p>Taktu eldra próf eða æfðu þig í að rökstyðja svör við spurningum úr námskeiðinu.</p></div>' +
+    '<figure class="weight-figure"><figcaption><small>Prófin 2024 og 2025</small>Vægi spurninga</figcaption>' +
     '<div class="weight-bar" aria-hidden="true"><i></i><i></i><i></i><i></i></div><div class="weight-legend">' +
     '<div>Krossaspurningar<b>20%</b></div><div>Hugtakaspurningar<b>20%</b></div><div>Eigið skylduverkefni<b>20%</b></div><div>Tilviksgreining<b>40%</b></div></div></figure></section>' +
     '<section class="section"><h2 class="section-head">Veldu æfingu</h2><div class="cards">' +
