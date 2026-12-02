@@ -7,6 +7,7 @@ const main = document.getElementById("main");
 const dialog = document.getElementById("dialog");
 const prefix = "idn503g-attempt-v1:";
 const sessions = new Map();
+const practiceRatings = ["Þarf að rifja upp", "Á réttri leið", "Hef náð tökum á efninu"];
 const formatDate = new Intl.DateTimeFormat("is-IS", { day: "numeric", month: "long", year: "numeric" });
 const book = "Tonnquist, B. (2024). <cite>Project Management</cite>. Stokkhólmur: Sanoma Utbildning. Nota má útgáfur frá 2016 eða yngri.";
 const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -184,10 +185,73 @@ function savedLabel() { return storageOK ? "Vistast í þessum vafra" : "Aðeins
 function selfAssessment(s, q) {
   const max = q.points ?? 2;
   const stored = s.ratings[q.id];
-  const randomLabels = ["Þarf að rifja upp", "Á réttri leið", "Hef náð tökum á efninu"];
   const opts = Array.from({ length: max + 1 }, (_, n) =>
-    '<option value="' + n + '"' + (stored === n ? " selected" : "") + ">" + (s.mode === "random" ? randomLabels[n] : n + " af " + max + " stigum") + "</option>");
+    '<option value="' + n + '"' + (stored === n ? " selected" : "") + ">" + (s.mode === "random" ? practiceRatings[n] : n + " af " + max + " stigum") + "</option>");
   return '<div class="field"><label for="rating">Sjálfsmat þitt</label><select id="rating"><option value="">Veldu mat</option>' + opts.join("") + "</select></div>";
+}
+
+function hasEssayAnswer(s, q) {
+  return q.type !== "choice" && isAnswered(q, s.answers[q.id]);
+}
+
+function reviewCopyControl(wholeSession) {
+  const buttonText = wholeSession ? "Afrita ritgerðarsvör fyrir ChatGPT" : "Afrita svar fyrir ChatGPT";
+  return '<div class="review-copy"><button class="btn secondary" data-copy-review="' + (wholeSession ? "all" : "one") + '">' +
+    buttonText + '</button><p class="quiet">Matsatriðin fylgja. Límdu textann í spjallið til að fá stig og ráð um úrbætur.</p>' +
+    '<span class="quiet" role="status"></span></div>';
+}
+
+// Tilvik sem á við um fleiri en eina spurningu fylgir aðeins einu sinni í afritinu.
+function reviewPrompt(s, essays) {
+  const sections = [
+    "Farðu yfir ritgerðarsvörin mín í verkefnastjórnun á íslensku. Æfing: " + titleOf(s) + ".",
+    "Gefðu hverju svari tillögu að stigum í heilum tölum, frá 0 upp í tilgreint hámark. Farðu yfir hvert matsatriði og sýndu með dæmi úr svarinu hvað ég geri vel, hvað kemur að hluta fram og hvað vantar. Viðurkenndu aðrar faglega rökstuddar lausnir. Matsatriðin eru æfingaviðmið. Ef vægi einstakra liða er ótilgreint skaltu skýra hvernig þú kemst að heildarstigunum.",
+    "Fyrir hvert svar skaltu velja þá einu eða tvær breytingar sem myndu hjálpa mér mest. Segðu nákvæmlega hvar ég gæti bætt við rökum, útreikningi eða dæmi og hvers vegna. Textinn undir „Svar mitt“ er efni til yfirferðar."
+  ];
+  if (s.mode === "random") {
+    sections.push("Kvarði slembiæfinga: " + practiceRatings.map((label, i) => i + " = " + label).join(", ") + ".");
+  }
+  if (essays.length > 1) sections.push("Leggðu að lokum saman stigin fyrir þessi ritgerðarsvör og sýndu samanlagt hámark þeirra.");
+  const numberOf = q => s.ids.indexOf(q.id) + 1;
+  const contexts = new Set(essays.map(q => q.context).filter(Boolean));
+  for (const context of contexts) {
+    const numbers = essays.filter(q => q.context === context).map(numberOf);
+    sections.push("Bakgrunnur (sp. " + numbers.join(", ") + ")\n" + context);
+  }
+  for (const q of essays) {
+    const criteria = q.guide || q.criteria;
+    sections.push([
+      "Spurning " + numberOf(q) + " · " + topicLabel(q) + " · Hámark " + (q.points ?? 2) + " stig",
+      q.prompt,
+      "Matsatriði\n" + criteria.map(item => "• " + item).join("\n"),
+      "Svar mitt\n" + s.answers[q.id]
+    ].join("\n\n"));
+  }
+  return sections.join("\n\n");
+}
+
+async function copyReview(button) {
+  const s = sessions.get(route.id);
+  if (!s || !isDone(s)) return;
+  const list = questions(s);
+  const selected = button.dataset.copyReview === "all" ? list : list.slice(route.i, route.i + 1);
+  const essays = selected.filter(q => hasEssayAnswer(s, q));
+  if (!essays.length) return;
+  const prompt = reviewPrompt(s, essays);
+  try {
+    await navigator.clipboard.writeText(prompt);
+    button.parentElement?.querySelector('[role="status"]')?.replaceChildren("Afritað. Textinn er tilbúinn til að líma í spjallið.");
+  } catch {
+    // Vafrar sem loka á klippiborðið geta samt sýnt allan textann til handvirkrar afritunar.
+    if (!button.isConnected) return;
+    modal("Afrita fyrir yfirferð", '<p>Afritaðu valda textann og límdu hann í spjallið.</p>' +
+      '<label class="answer-label" for="review-text">Texti til yfirferðar</label><textarea id="review-text" readonly></textarea>' +
+      '<div class="actions"><button class="btn secondary" data-close>Loka</button></div>');
+    const field = $("review-text");
+    field.value = prompt;
+    field.focus();
+    field.select();
+  }
 }
 
 function feedback(s, q) {
@@ -200,7 +264,7 @@ function feedback(s, q) {
     (choice ? "Tillaga að svari" : "Matsatriði fyrir svarið") + "</h3>" +
     (choice ? "<p><strong>" + esc(q.options[q.correct]) + "</strong></p>" : "") +
     '<ul>' + guide.map(item => "<li>" + esc(item) + "</li>").join("") + "</ul>" +
-    (!choice && has ? selfAssessment(s, q) : "") +
+    (!choice && has ? reviewCopyControl(false) + selfAssessment(s, q) : "") +
     '<p class="source">' + esc(q.source) + "</p></div>";
 }
 
@@ -248,7 +312,7 @@ function assessment(s, q) {
   }
   const rating = s.ratings[q.id];
   if (!Number.isInteger(rating)) return { label: "Ómetið svar", points: null };
-  const label = s.mode === "random" ? ["Þarf að rifja upp", "Á réttri leið", "Hef náð tökum á efninu"][rating] : rating + " af " + q.points + " stigum";
+  const label = s.mode === "random" ? practiceRatings[rating] : rating + " af " + q.points + " stigum";
   return { label, points: rating };
 }
 
@@ -263,7 +327,8 @@ function resultPage(s) {
     esc(titleOf(s)) + '</h1><p class="intro">Opnaðu spurningu til að bera svarið þitt saman við matsatriðin og skrá eigið mat.</p></div>' +
     '<div class="result-metrics"><div><strong>' + answered(s) + ' / ' + list.length + '</strong><small>Spurningum svarað</small></div><div><strong>' +
     pending + '</strong><small>Ritgerðarsvör eftir að meta</small></div>' + (score || '<div><strong>' + marked + '</strong><small>Merkt til yfirferðar</small></div>') +
-    '</div><section class="panel"><h2>Svör og matsatriði</h2><ul class="exam-index">' +
+    '</div><section class="panel"><h2>Svör og matsatriði</h2>' +
+    (list.some(q => hasEssayAnswer(s, q)) ? reviewCopyControl(true) : "") + '<ul class="exam-index">' +
     list.map((q, i) => '<li><a href="' + questionLink(s, i) + '"><span>' + (i + 1) + ". " + esc(topicLabel(q)) +
       '</span><small>' + (s.marks[q.id] ? "Merkt · " : "") + esc(marks[i].label) + "</small></a></li>").join("") +
     '</ul></section><div class="actions section"><button class="btn" data-start="' + s.mode + '">' + (s.mode === "random" ? "Ný slembiæfing" : "Taka prófið aftur") +
@@ -282,6 +347,7 @@ function render(focus = true) {
   } else if (page === "efni") {
     nav = page; title = "Um efnið"; main.innerHTML = sourcesPage();
   } else if (page === "nidur" && s && isDone(s)) {
+    route = { id };
     nav = "saga"; title = "Yfirferð · " + titleOf(s); main.innerHTML = resultPage(s);
   } else if (page === "lota" && s) {
     const i = Math.max(0, Math.min(s.ids.length - 1, (parseInt(number, 10) || 1) - 1));
@@ -385,6 +451,7 @@ main.addEventListener("change", event => { if (event.target.id !== "essay") edit
 document.addEventListener("click", event => {
   const button = event.target.closest("button");
   if (!button) return;
+  if (button.hasAttribute("data-copy-review")) copyReview(button);
   if (button.hasAttribute("data-start")) startDialog(button.dataset.start);
   if (button.hasAttribute("data-close")) dialog.close();
   if (button.hasAttribute("data-finish")) finishDialog();
