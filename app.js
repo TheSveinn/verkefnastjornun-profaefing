@@ -190,22 +190,30 @@ function editor(s, q) {
 
 function savedLabel() { return storageOK ? "Vistast í þessum vafra" : "Aðeins í þessum flipa"; }
 
-function selfAssessment(s, q) {
+function ratingOptions(s, q) {
   const max = q.points ?? 2;
   const stored = s.ratings[q.id];
-  const opts = Array.from({ length: max + 1 }, (_, n) =>
-    '<option value="' + n + '"' + (stored === n ? " selected" : "") + ">" + (s.mode === "random" ? practiceRatings[n] : n + " af " + max + " stigum") + "</option>");
-  return '<div class="field"><label for="rating">Sjálfsmat þitt</label><select id="rating"><option value="">Veldu mat</option>' + opts.join("") + "</select></div>";
+  return '<option value="">Ómetið</option>' + Array.from({ length: max + 1 }, (_, n) =>
+    '<option value="' + n + '"' + (stored === n ? " selected" : "") + ">" + (s.mode === "random" ? practiceRatings[n] : n + " af " + max + " stigum") + "</option>").join("");
+}
+
+function selfAssessment(s, q) {
+  const label = s.mode === "random" ? "Sjálfsmat þitt" : "Stig fyrir svarið";
+  return '<div class="field"><label for="rating">' + label + '</label><select id="rating">' + ratingOptions(s, q) + "</select></div>";
 }
 
 function hasEssayAnswer(s, q) {
   return q.type !== "choice" && isAnswered(q, s.answers[q.id]);
 }
 
-function reviewCopyControl(wholeSession) {
+function reviewCopyControl(wholeSession, allowImport = false) {
   const buttonText = wholeSession ? "Afrita ritgerðarsvör fyrir ChatGPT" : "Afrita svar fyrir ChatGPT";
-  return '<div class="review-copy"><button class="btn secondary" data-copy-review="' + (wholeSession ? "all" : "one") + '">' +
-    buttonText + '</button><p class="quiet">Matsatriðin fylgja. Límdu textann í spjallið til að fá stig og ráð um úrbætur.</p>' +
+  const instructions = allowImport
+    ? "Límdu afrituðu svörin í ChatGPT. Þegar yfirferðinni lýkur geturðu límt hana inn hér eða skráð stigin við hverja spurningu."
+    : "Matsatriðin fylgja. Límdu textann í spjallið til að fá stig og ráð um úrbætur.";
+  return '<div class="review-copy"><div class="actions"><button class="btn secondary" data-copy-review="' + (wholeSession ? "all" : "one") + '">' +
+    buttonText + '</button>' + (allowImport ? '<button class="btn" data-import-grades>Líma inn yfirferð</button>' : "") +
+    '</div><p class="quiet">' + instructions + '</p>' +
     '<span class="quiet" role="status"></span></div>';
 }
 
@@ -235,7 +243,71 @@ function reviewPrompt(s, essays) {
       "Svar mitt\n" + s.answers[q.id]
     ].join("\n\n"));
   }
+  if (s.mode !== "random") {
+    // Umfangið í hausnum segir vefnum hvaða stigalínur þurfa að fylgja yfirferðinni.
+    const scope = essays.length === 1 ? numberOf(essays[0]) : "ALLT";
+    sections.push("Settu eftirfarandi stigahluta í einn kóðareit aftast í yfirferðinni svo ég geti flutt stigin inn í prófið. " +
+      "Haltu hausnum, spurninganúmerunum og lokalínunni óbreyttum. Settu stigin fyrir hvert svar í stað X.\n\n" +
+      ["STIGAMAT " + s.id + " " + scope, ...essays.map(q => numberOf(q) + " = X"), "LOK STIGAMATS"].join("\n"));
+  }
   return sections.join("\n\n");
+}
+
+// Aðeins stigahlutinn er lesinn. Endurgjöf getur staðið á undan honum og eftir.
+function readReviewGrades(s, text) {
+  const lines = text.split(/\r?\n/).map(line => line.trim());
+  const start = lines.findIndex(line => /^STIGAMAT\s/.test(line));
+  const end = lines.indexOf("LOK STIGAMATS");
+  if (start < 0 || end <= start) throw new Error("Límdu inn allan stigahlutann frá STIGAMAT til LOK STIGAMATS.");
+  if (lines.slice(start + 1).some(line => /^STIGAMAT\s/.test(line)) || lines.lastIndexOf("LOK STIGAMATS") !== end) {
+    throw new Error("Límdu inn eina yfirferð í einu.");
+  }
+  const [, attempt, scope] = /^STIGAMAT\s+(\S+)\s+(ALLT|[1-9]\d*)$/.exec(lines[start]) || [];
+  if (!scope) throw new Error("Haus stigahlutans er ófullkominn. Afritaðu hann með stigunum.");
+  if (attempt !== s.id) throw new Error("Þetta mat tilheyrir annarri próftilraun.");
+
+  const list = questions(s);
+  const expected = list.filter((q, i) => hasEssayAnswer(s, q) && (scope === "ALLT" || Number(scope) === i + 1));
+  if (!expected.length) throw new Error("Yfirferðin þarf að eiga við svaraða ritgerðarspurningu.");
+  const grades = {};
+  for (const line of lines.slice(start + 1, end).filter(Boolean)) {
+    const row = /^([1-9]\d*)\s*=\s*(\d+)$/.exec(line);
+    if (!row) throw new Error("Hver stigalína þarf spurninganúmer og heil stig, til dæmis 11 = 8.");
+    const q = list[Number(row[1]) - 1];
+    if (!expected.includes(q)) throw new Error("Spurning " + row[1] + " tilheyrir ekki þessari yfirferð.");
+    if (Object.hasOwn(grades, q.id)) throw new Error("Spurning " + row[1] + " kemur tvisvar fyrir.");
+    const points = Number(row[2]);
+    if (points > q.points) throw new Error("Spurning " + row[1] + " getur mest gefið " + q.points + " stig.");
+    grades[q.id] = points;
+  }
+  if (Object.keys(grades).length !== expected.length) throw new Error("Stig vantar fyrir eina eða fleiri spurningar í þessari yfirferð.");
+  return grades;
+}
+
+function openGradeImport(s) {
+  if (!s || !isDone(s) || s.mode === "random") return;
+  modal("Flytja inn stig úr yfirferð", '<form id="grade-import-form">' +
+    '<label for="grade-import-text" class="answer-label">Límdu inn svar ChatGPT eða stigahlutann úr svarinu.</label>' +
+    '<textarea id="grade-import-text" aria-describedby="grade-import-error" spellcheck="false"></textarea>' +
+    '<p id="grade-import-error" role="alert"></p><div class="actions">' +
+    '<button type="button" class="btn secondary" data-close>Hætta við</button><button class="btn" type="submit">Skrá stig</button></div></form>');
+  const field = $("grade-import-text");
+  field.focus();
+  $("grade-import-form").addEventListener("submit", event => {
+    event.preventDefault();
+    try {
+      // Sannreynum allt matið áður en við uppfærum nýjustu vistuðu útgáfu tilraunarinnar.
+      change(s.id, latest => Object.assign(latest.ratings, readReviewGrades(latest, field.value)));
+    } catch (error) {
+      $("grade-import-error").textContent = error.message;
+      field.setAttribute("aria-invalid", "true");
+      field.focus();
+      return;
+    }
+    render(false);
+    $("grade-status").textContent = "Stig úr yfirferðinni hafa verið skráð.";
+    main.querySelector("[data-import-grades]")?.focus({ preventScroll: true });
+  });
 }
 
 async function copyReview(button) {
@@ -248,7 +320,7 @@ async function copyReview(button) {
   const prompt = reviewPrompt(s, essays);
   try {
     await navigator.clipboard.writeText(prompt);
-    button.parentElement?.querySelector('[role="status"]')?.replaceChildren("Afritað. Textinn er tilbúinn til að líma í spjallið.");
+    button.closest(".review-copy")?.querySelector('[role="status"]')?.replaceChildren("Afritað. Textinn er tilbúinn til að líma í spjallið.");
   } catch {
     // Vafrar sem loka á klippiborðið geta samt sýnt allan textann til handvirkrar afritunar.
     if (!button.isConnected) return;
@@ -319,34 +391,59 @@ function assessment(s, q) {
     return { label: right ? "Rétt svar" : "Rangt svar", points: right ? q.points : 0 };
   }
   const rating = s.ratings[q.id];
-  if (!Number.isInteger(rating)) return { label: "Ómetið svar", points: null };
+  if (!Number.isInteger(rating) || rating < 0 || rating > (q.points ?? 2)) return { label: "Ómetið svar", points: null };
   const label = s.mode === "random" ? practiceRatings[rating] : rating + " af " + q.points + " stigum";
   return { label, points: rating };
 }
 
-function resultPage(s) {
-  const list = questions(s);
+function resultMetrics(s, list) {
   const marks = list.map(q => assessment(s, q));
   const pending = marks.filter(m => m.points === null).length;
-  const total = marks.reduce((sum, m) => sum + (m.points || 0), 0);
-  const score = s.mode === "random" ? "" : '<div><strong>' + (pending ? "Í vinnslu" : total + " / 100") + '</strong><small>Æfingastig með sjálfsmati</small></div>';
-  const marked = list.filter(q => s.marks[q.id]).length;
+  const count = '<div><strong>' + answered(s) + ' / ' + list.length + '</strong><small>Spurningum svarað</small></div>';
+  const remaining = '<div><strong>' + pending + '</strong><small>Ritgerðarsvör eftir að meta</small></div>';
+  if (s.mode === "random") {
+    const marked = list.filter(q => s.marks[q.id]).length;
+    return count + remaining + '<div><strong>' + marked + '</strong><small>Merkt til yfirferðar</small></div>';
+  }
+
+  // Auð svör telja til hámarksins. Einkunn birtist fyrst þegar öll skrifleg svör hafa fengið stig.
+  const max = list.reduce((sum, q) => sum + q.points, 0);
+  const total = marks.reduce((sum, m) => sum + (m.points ?? 0), 0);
+  // Notum íslenska tugakommu líka í vöfrum sem vantar íslensk tungumálagögn.
+  const decimalGrade = (10 * total / max).toFixed(1).replace(/\.0$/, "").replace(".", ",");
+  const grade = pending ? "Bíður mats" : decimalGrade + " / 10";
+  return '<div><strong>' + grade + '</strong><small>Æfingaeinkunn</small></div>' +
+    '<div><strong>' + total + ' / ' + max + '</strong><small>' + (pending ? "Stig komin" : "Heildarstig") + '</small></div>' + remaining + count;
+}
+
+function resultRow(s, q, i) {
+  const editable = s.mode !== "random" && hasEssayAnswer(s, q);
+  const status = [s.marks[q.id] ? "Merkt" : "", editable ? "" : assessment(s, q).label].filter(Boolean).join(" · ");
+  const select = editable ? '<select data-grade-question="' + esc(q.id) + '" aria-label="Stig fyrir spurningu ' + (i + 1) + '">' +
+    ratingOptions(s, q) + '</select>' : "";
+  return '<li><a href="' + questionLink(s, i) + '"><span>' + (i + 1) + '. ' + esc(topicLabel(q)) + '</span>' +
+    (status ? '<small>' + esc(status) + '</small>' : '') + '</a>' + select + '</li>';
+}
+
+function resultPage(s) {
+  const list = questions(s);
+  const exam = s.mode !== "random";
+  const intro = exam ? "Krossaspurningar reiknast sjálfkrafa. Skráð stig fyrir ritgerðarsvör bætast við heildina og ósvaraðar spurningar gefa núll stig." :
+    "Opnaðu spurningu til að bera svarið þitt saman við matsatriðin og skrá eigið mat.";
   return '<div class="wrap page"><a class="back" href="#saga">Æfingasaga</a><div class="page-head"><span class="kicker">Yfirferð</span><h1>' +
-    esc(titleOf(s)) + '</h1><p class="intro">Opnaðu spurningu til að bera svarið þitt saman við matsatriðin og skrá eigið mat.</p></div>' +
-    '<div class="result-metrics"><div><strong>' + answered(s) + ' / ' + list.length + '</strong><small>Spurningum svarað</small></div><div><strong>' +
-    pending + '</strong><small>Ritgerðarsvör eftir að meta</small></div>' + (score || '<div><strong>' + marked + '</strong><small>Merkt til yfirferðar</small></div>') +
-    '</div><section class="panel"><h2>Svör og matsatriði</h2>' +
-    (list.some(q => hasEssayAnswer(s, q)) ? reviewCopyControl(true) : "") + '<ul class="exam-index">' +
-    list.map((q, i) => '<li><a href="' + questionLink(s, i) + '"><span>' + (i + 1) + ". " + esc(topicLabel(q)) +
-      '</span><small>' + (s.marks[q.id] ? "Merkt · " : "") + esc(marks[i].label) + "</small></a></li>").join("") +
+    esc(titleOf(s)) + '</h1><p class="intro">' + intro + '</p></div>' +
+    '<div class="result-metrics' + (exam ? ' exam-metrics' : '') + '" aria-live="polite" aria-atomic="true">' + resultMetrics(s, list) + '</div>' +
+    '<p id="grade-status" role="status"></p><section class="panel"><h2>Svör og matsatriði</h2>' +
+    (list.some(q => hasEssayAnswer(s, q)) ? reviewCopyControl(true, exam) : "") + '<ul class="exam-index">' +
+    list.map((q, i) => resultRow(s, q, i)).join("") +
     '</ul></section><div class="actions section"><button class="btn" data-start="' + s.mode + '">' + (s.mode === "random" ? "Ný slembiæfing" : "Taka prófið aftur") +
     '</button><a class="btn secondary" href="#yfirlit">Á yfirlit</a></div></div>';
 }
 
-function render(focus = true) {
+function render(focus = true, keepDialog = false) {
   const [page, id, number] = location.hash.slice(1).split("/");
   const s = sessions.get(id);
-  if (dialog.open) dialog.close();
+  if (dialog.open && !keepDialog) dialog.close();
   route = {};
   let nav = "yfirlit";
   let title = "Yfirlit";
@@ -437,13 +534,19 @@ function syncProgress(s, q) {
 function editQuestion(event) {
   const s = sessions.get(route.id);
   if (!s) return;
-  const q = questions(s)[route.i];
   const field = event.target;
-  if (field.id === "rating" && isDone(s)) {
-    change(s.id, latest => {
-      if (field.value === "") delete latest.ratings[q.id];
-      else latest.ratings[q.id] = Number(field.value);
+  const list = questions(s);
+  const q = field.dataset.gradeQuestion ? list.find(item => item.id === field.dataset.gradeQuestion) : list[route.i];
+  if (!q) return;
+  if (isDone(s) && (field.id === "rating" || field.dataset.gradeQuestion) && hasEssayAnswer(s, q)) {
+    const latest = change(s.id, current => {
+      if (field.value === "") delete current.ratings[q.id];
+      else current.ratings[q.id] = Number(field.value);
     });
+    if (field.dataset.gradeQuestion) {
+      $("grade-status").textContent = "";
+      main.querySelector(".result-metrics").innerHTML = resultMetrics(latest, list);
+    }
     return;
   }
   if (isDone(s) || (field.id !== "essay" && field.name !== "answer" && field.id !== "mark")) return;
@@ -462,6 +565,7 @@ document.addEventListener("click", event => {
   const button = event.target.closest("button");
   if (!button) return;
   if (button.hasAttribute("data-copy-review")) copyReview(button);
+  if (button.hasAttribute("data-import-grades")) openGradeImport(sessions.get(route.id));
   if (button.hasAttribute("data-start")) startDialog(button.dataset.start);
   if (button.hasAttribute("data-close")) dialog.close();
   if (button.hasAttribute("data-finish")) finishDialog();
@@ -486,7 +590,10 @@ window.addEventListener("storage", event => {
   if (!current) return;
   const previous = sessions.get(current.id);
   sessions.set(current.id, current);
-  if (route.id === current.id && (isDone(current) !== isDone(previous || {}) || document.activeElement?.id !== "essay")) render(false);
+  if (route.id === current.id && (isDone(current) !== isDone(previous || {}) || document.activeElement?.id !== "essay")) {
+    // Uppfærsla úr öðrum flipa má ekki loka innlestri á meðan notandinn límir inn yfirferðina.
+    render(false, Boolean($("grade-import-form")));
+  }
   else if (!route.id && !dialog.open) render(false);
 });
 loadSessions();
