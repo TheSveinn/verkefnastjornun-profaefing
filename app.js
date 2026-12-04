@@ -12,7 +12,11 @@ const formatDate = new Intl.DateTimeFormat("is-IS", { day: "numeric", month: "lo
 const book = "Tonnquist, B. (2024). <cite>Project Management</cite>. Stokkhólmur: Sanoma Utbildning. Nota má útgáfur frá 2016 eða yngri.";
 const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const $ = id => document.getElementById(id);
-const titleOf = s => s.mode === "random" ? "Slembiæfing" : exams[s.mode].title;
+function titleOf(s) {
+  if (Krossar.isPast(s.mode)) return "Prófkrossar " + (s.source === "both" ? "2024 og 2025" : s.source) + " · " + Krossar.modes[s.mode].name;
+  if (Krossar.isMode(s.mode)) return "Krossar · " + Krossar.modes[s.mode].name;
+  return s.mode === "random" ? "Slembiæfing" : exams[s.mode].title;
+}
 const ordered = () => [...sessions.values()].sort((a, b) => b.started - a.started);
 const words = value => String(value || "").trim().split(/\s+/u).filter(Boolean).length;
 const isAnswered = (q, a) => q.type === "choice" ? Number.isInteger(a) && a >= 0 && a < q.options.length : typeof a === "string" && a.trim().length > 0;
@@ -27,6 +31,7 @@ function reportStorage() {
 }
 
 function questionMap(mode) {
+  if (Krossar.isMode(mode)) return Krossar.mapFor(mode);
   const items = mode === "random" ? bank : exams[mode].questions;
   return new Map(items.map(q => [q.id, q]));
 }
@@ -40,10 +45,11 @@ function questions(s) {
 function parseSession(raw) {
   try {
     const s = JSON.parse(raw);
-    if (!s || (s.mode !== "random" && !Object.hasOwn(exams, s.mode)) || typeof s.id !== "string" ||
+    if (!s || (s.mode !== "random" && !Krossar.isMode(s.mode) && !Object.hasOwn(exams, s.mode)) || typeof s.id !== "string" ||
         !Array.isArray(s.ids) || !s.ids.length || !s.answers || !s.marks || !s.ratings || !Number.isFinite(s.started)) return null;
     const index = questionMap(s.mode);
-    return s.ids.every(id => index.has(id)) ? s : null;
+    if (!s.ids.every(id => index.has(id))) return null;
+    return !Krossar.isMode(s.mode) || Krossar.valid(s) ? s : null;
   } catch { return null; }
 }
 
@@ -70,6 +76,7 @@ function change(id, edit) {
   try { if (storageOK) s = parseSession(localStorage.getItem(prefix + id)) || s; }
   catch { reportStorage(); }
   if (!s) return;
+  Krossar.expire(s);
   edit(s);
   save(s);
   return s;
@@ -104,10 +111,17 @@ function draw(count, topic) {
   return ids;
 }
 
-function begin(mode, count, topic) {
-  const ids = mode === "random" ? draw(count, topic) : exams[mode].questions.map(q => q.id);
+function begin(mode, count, topic, selection) {
+  const drill = Krossar.isMode(mode);
+  const ids = selection?.ids ?? (drill ? Krossar.draw(mode, ordered()) : mode === "random" ? draw(count, topic) : exams[mode].questions.map(q => q.id));
   const id = typeof crypto.randomUUID === "function" ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2);
   const s = { id, mode, ids, topic: topic || "", started: Date.now(), finished: null, cursor: 0, answers: {}, marks: {}, ratings: {} };
+  if (drill) {
+    // Geymum röð valkosta svo sami bókstafur vísi í sama svar eftir endurhleðslu.
+    if (selection) s.source = selection.source;
+    s.orders = Object.fromEntries(ids.map(id => [id, selection ? [0, 1, 2, 3] : shuffle([0, 1, 2, 3])]));
+    s.revealed = {};
+  }
   save(s);
   location.hash = questionLink(s, 0);
 }
@@ -122,8 +136,8 @@ function topicLabel(q) { return q.title || q.topic; }
 function modeCard(mode, tag, cover, title, description, button, color = "") {
   const started = ordered().find(s => s.mode === mode && !isDone(s));
   let action;
-  if (mode === "spjold") {
-    action = '<a class="btn" href="#spjold">' + button + '</a>';
+  if (mode === "spjold" || mode === "krossar") {
+    action = '<a class="btn" href="#' + mode + '">' + button + '</a>';
   } else if (started) {
     action = '<div class="actions card-actions"><a class="btn" href="' + questionLink(started) + '">Halda áfram</a>' +
       '<button class="btn secondary" data-start="' + mode + '">' + (mode === "random" ? "Ný slembiæfing" : "Ný tilraun") + "</button></div>";
@@ -149,13 +163,15 @@ function listSessions(list) {
 function home() {
   const active = ordered().filter(s => !isDone(s));
   return '<div class="wrap overview"><section class="hero"><div>' +
-    '<h1>Prófæfing í verkefnastjórnun</h1><p>Taktu eldra próf eða æfðu þig í að rökstyðja svör við spurningum úr námskeiðinu.</p></div>' +
+    '<h1>Prófæfing í verkefnastjórnun</h1><p>Taktu eldra próf, leystu krossaspurningar eða æfðu þig í að rökstyðja ritgerðarsvör.</p></div>' +
     '<figure class="weight-figure"><figcaption><small>Prófin 2024 og 2025</small>Vægi spurninga</figcaption>' +
     '<div class="weight-bar" aria-hidden="true"><i></i><i></i><i></i><i></i></div><div class="weight-legend">' +
     '<div>Krossaspurningar<b>20%</b></div><div>Hugtakaspurningar<b>20%</b></div><div>Eigið skylduverkefni<b>20%</b></div><div>Tilviksgreining<b>40%</b></div></div></figure></section>' +
-    '<section class="section"><h2 class="section-head">Veldu æfingu</h2><div class="cards">' +
+    '<section class="section"><h2 class="section-head">Eldri próf</h2><div class="cards exams">' +
     modeCard("2025", "Eldra próf", "2025", "Sjúkra- og upptökupróf", "16 spurningar · 100 stig. Krossaspurningar, ritgerðir og tilvikið um MínOrku.", "Taka prófið 2025") +
     modeCard("2024", "Eldra próf", "2024", "Lokapróf", "16 spurningar · 100 stig. Krossaspurningar, ritgerðir og tilvik um vöruþróun.", "Taka prófið 2024", "blue") +
+    '</div></section><section class="section"><h2 class="section-head">Æfingar úr námsefninu</h2><div class="cards drills">' +
+    modeCard("krossar", "Próf og námsefni", "Krossar", "Krossaæfingar", "Veldu krossaspurningar úr prófunum 2024 og 2025 eða æfðu þig á " + Krossar.bank.size + " nýjum spurningum.", "Opna krossaæfingar", "aqua") +
     modeCard("random", "Úr námsefninu", "Slembival", "Ritgerðaræfing", "Veldu fjölda spurninga og æfðu eitt viðfangsefni eða blöndu úr öllu námskeiðinu.", "Velja slembiæfingu", "gold") +
     modeCard("spjold", "Orðasafn og glærur", "Hugtök", "Hugtakaspjöld", "Rifjaðu upp grunnhugtök. Snúðu spjaldi til að sjá enskt heiti, skýringu og dæmi.", "Opna hugtakaspjöld", "lilac") +
     '</div></section>' + (active.length ? '<section class="section"><h2>Í vinnslu</h2>' + listSessions(active) + "</section>" : "") +
@@ -164,8 +180,8 @@ function home() {
 
 function historyPage() {
   const all = ordered();
-  return '<div class="wrap page"><span class="kicker">Mínar æfingar</span><h1>Æfingasaga</h1><p class="intro">Hér geturðu haldið áfram að skrifa og farið yfir fyrri svör í þessum vafra.</p>' +
-    (all.length ? listSessions(all) : '<div class="panel section"><h2>Engar æfingar enn</h2><p>Veldu próf eða slembiæfingu til að byrja.</p><p><a href="#yfirlit" class="btn">Velja æfingu</a></p></div>') + "</div>";
+  return '<div class="wrap page"><span class="kicker">Mínar æfingar</span><h1>Æfingasaga</h1><p class="intro">Hér geturðu haldið áfram með óloknar æfingar og farið yfir fyrri svör í þessum vafra.</p>' +
+    (all.length ? listSessions(all) : '<div class="panel section"><h2>Engar æfingar enn</h2><p>Veldu próf eða æfingu til að byrja.</p><p><a href="#yfirlit" class="btn">Velja æfingu</a></p></div>') + "</div>";
 }
 
 function sourcesPage() {
@@ -175,6 +191,7 @@ function sourcesPage() {
     '<p>Þegar þú lýkur prófi sérðu tillögur að krossasvörum og atriði til að meta ritgerðarsvörin þín. Þetta eru æfingaviðmið sem útbúin voru fyrir vefinn.</p></div>' +
     '<div class="panel"><h2>Slembiæfingar</h2><p>Bankinn inniheldur ' + bank.length + ' sjálfstæðar spurningar úr námsefninu. Við hverja spurningu fylgja matsatriði og tilvísun í kennsluefni í yfirferðinni.</p><ul>' +
     topics.map(t => "<li>" + esc(t) + "</li>").join("") + '</ul></div>' +
+    '<div class="panel"><h2>Krossaæfingar</h2><p>' + Krossar.bank.size + ' nýjar spurningar voru samdar í anda eldri prófa út frá kennsluefninu. Rökstuðningur og tilvísun í efnið fylgja hverju svari.</p><p><a href="#krossar">Opna krossaæfingar</a></p></div>' +
     '<div class="panel"><h2>Grunnhugtök og hugtakaspjöld</h2><p>Heiti og samheiti eru sótt í <cite>Orðasafn í verkefnastjórnun, íslenskt-enskt</cite> (16. mars 2011) og kennsluglærurnar. Skýringar og dæmi voru samin fyrir æfinguna. Heimild fylgir hverju spjaldi.</p><p><a href="#spjold">Opna hugtakayfirlit og spjöld</a></p></div></div>';
 }
 
@@ -440,8 +457,12 @@ function resultPage(s) {
     '</button><a class="btn secondary" href="#yfirlit">Á yfirlit</a></div></div>';
 }
 
-function render(focus = true, keepDialog = false) {
-  const [page, id, number] = location.hash.slice(1).split("/");
+function render(focus = true, { syncCursor = true, keepDialog = false } = {}) {
+  const [page, id, number, reviewNumber] = location.hash.slice(1).split("/");
+  Krossar.stopClock();
+  for (const attempt of sessions.values()) {
+    if (Krossar.timeIsUp(attempt)) change(attempt.id, () => {});
+  }
   const s = sessions.get(id);
   if (dialog.open && !keepDialog) dialog.close();
   route = {};
@@ -453,21 +474,34 @@ function render(focus = true, keepDialog = false) {
     nav = page; title = "Um efnið"; main.innerHTML = sourcesPage();
   } else if (page === "spjold") {
     nav = ""; title = "Hugtakaspjöld"; main.innerHTML = Flashcards.render();
+  } else if (page === "krossar") {
+    nav = ""; title = "Krossaæfingar"; main.innerHTML = Krossar.startPage(ordered());
+    if (["2024", "2025", "both"].includes(id)) {
+      const source = $("mc-source");
+      source.value = id;
+      source.dispatchEvent(new Event("change", { bubbles: true }));
+    }
   } else if (page === "nidur" && s && isDone(s)) {
     route = { id };
-    nav = "saga"; title = "Yfirferð · " + titleOf(s); main.innerHTML = resultPage(s);
+    nav = "saga"; title = "Yfirferð · " + titleOf(s);
+    main.innerHTML = Krossar.isMode(s.mode) ? Krossar.results(s, number, reviewNumber) : resultPage(s);
   } else if (page === "lota" && s) {
     const i = Math.max(0, Math.min(s.ids.length - 1, (parseInt(number, 10) || 1) - 1));
-    if (!isDone(s) && i !== s.cursor) change(id, latest => { latest.cursor = i; });
+    if (syncCursor && !isDone(s) && i !== s.cursor) change(id, latest => { latest.cursor = i; });
     route = { id, i };
     nav = isDone(s) ? "saga" : "";
     title = titleOf(s) + " · Spurning " + (i + 1);
-    main.innerHTML = questionPage(s, i);
+    if (Krossar.isMode(s.mode) && isDone(s)) {
+      location.replace(resultLink(s));
+      return;
+    }
+    main.innerHTML = Krossar.isMode(s.mode) ? Krossar.questionPage(s, i) : questionPage(s, i);
+    if (Krossar.isMode(s.mode)) Krossar.startClock(s);
   } else {
     main.innerHTML = home();
   }
   document.title = title + " · Verkefnastjórnun";
-  document.querySelectorAll("nav a").forEach(a => {
+  document.querySelectorAll(".mast nav a").forEach(a => {
     if (a.hash === "#" + nav) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   });
@@ -513,7 +547,7 @@ function finishDialog() {
   const marked = s.ids.filter(id => s.marks[id]).length;
   const progress = blanks ? "Ósvaraðar spurningar: " + blanks + "." : "Þú hefur svarað öllum spurningunum.";
   modal("Ljúka æfingu?", "<p>" + progress + (marked ? " Merktar til yfirferðar: " + marked + "." : "") +
-    '</p><p class="dialog-note">Við lok æfingar vistast lokasvörin og þú færð aðgang að yfirferð og sjálfsmati.</p>' +
+    '</p><p class="dialog-note">' + (Krossar.isMode(s.mode) ? (Krossar.isPast(s.mode) ? "Tvö stig fást fyrir rétt svar eins og í frumprófinu." : "Eitt stig fæst fyrir rétt svar.") + " Röng og auð svör gefa núll stig. Þú getur skoðað skýringarnar eftir skil." : "Við lok æfingar vistast lokasvörin og þú færð aðgang að yfirferð og sjálfsmati.") + '</p>' +
     '<div class="actions"><button class="btn secondary" data-close>Halda áfram að svara</button><button class="btn" data-submit>Staðfesta lok</button></div>');
 }
 
@@ -534,6 +568,7 @@ function syncProgress(s, q) {
 function editQuestion(event) {
   const s = sessions.get(route.id);
   if (!s) return;
+  if (Krossar.isMode(s.mode)) return Krossar.select(s, route.i, event.target);
   const field = event.target;
   const list = questions(s);
   const q = field.dataset.gradeQuestion ? list.find(item => item.id === field.dataset.gradeQuestion) : list[route.i];
@@ -564,6 +599,7 @@ main.addEventListener("change", event => { if (event.target.id !== "essay") edit
 document.addEventListener("click", event => {
   const button = event.target.closest("button");
   if (!button) return;
+  if (button.hasAttribute("data-mcq")) return Krossar.act(button.dataset.mcq);
   if (button.hasAttribute("data-copy-review")) copyReview(button);
   if (button.hasAttribute("data-import-grades")) openGradeImport(sessions.get(route.id));
   if (button.hasAttribute("data-start")) startDialog(button.dataset.start);
@@ -590,11 +626,14 @@ window.addEventListener("storage", event => {
   if (!current) return;
   const previous = sessions.get(current.id);
   sessions.set(current.id, current);
+  // Annar flipi má uppfæra svörin án þess að þessi flipi skrifi sitt spurninganúmer til baka.
   if (route.id === current.id && (isDone(current) !== isDone(previous || {}) || document.activeElement?.id !== "essay")) {
-    // Uppfærsla úr öðrum flipa má ekki loka innlestri á meðan notandinn límir inn yfirferðina.
-    render(false, Boolean($("grade-import-form")));
+    const importing = dialog.open && Boolean($("grade-import-form"));
+    if (!dialog.open || importing || isDone(current) !== isDone(previous || {})) {
+      render(false, { syncCursor: false, keepDialog: importing });
+    }
   }
-  else if (!route.id && !dialog.open) render(false);
+  else if (!route.id && !dialog.open && ["", "#yfirlit", "#saga"].includes(location.hash)) render(false);
 });
 loadSessions();
 render(false);
